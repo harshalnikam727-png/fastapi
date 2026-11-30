@@ -296,3 +296,4 @@ def update_book(book_id: int, book: BookIn):
         raise HTTPException(status_code=404, detail="id not found")
     library_db[book_id] = book.model_dump()
     return library_db[book_id]
+
