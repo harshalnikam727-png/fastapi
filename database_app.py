@@ -311,6 +311,7 @@ def delete_movie(movie_id:int,db:Session=Depends(get_db)):
     db.commit()
     return
 
+
 #problem 8 Author & Books Catalog 
 class Author(Base):
     __tablename__="Author"
@@ -367,3 +368,64 @@ def get_book(author_id:int,db:Session=Depends(get_db)):
     if not author:
         raise HTTPException(status_code=404,detail="id not found")
     return author
+
+
+#problem 9 department & employees directory
+class Department(Base):
+    __tablename__="department"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    name:Mapped[str]=mapped_column(String(100))
+    floor:Mapped[int]=mapped_column()
+    employees:Mapped[list["Employees"]]=relationship(back_populates="department")
+class Employees(Base):
+    __tablename__="employee"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    name:Mapped[str]=mapped_column(String(100))
+    role:Mapped[str]=mapped_column(String(100))
+    salary:Mapped[float]=mapped_column()
+    department_id:Mapped[int]=mapped_column(ForeignKey("department.id"))
+    department:Mapped["Department"]=relationship(back_populates="employees")
+Base.metadata.create_all(bind=engine)
+class DepartmentIn(BaseModel):
+    name:str=Field(min_length=2)
+    floor:int=Field(ge=0) 
+class EmployeeIn(BaseModel):
+    name:str=Field(min_length=2)
+    role:str=Field(min_length=2)
+    salary:float=Field(ge=0)
+class EmployeeOut(BaseModel):
+    id:int
+    name:str
+    role:str
+    salary:float
+    department_id:int
+    model_config={"from_attributes":True}
+class EmployeeWithDepartmentOut(BaseModel):
+    id:int
+    name:str
+    floor:int
+    employees:list[EmployeeOut]=[]
+    model_config={"from_attributes":True}
+@app.post("/department",response_model=EmployeeWithDepartmentOut,status_code=status.HTTP_201_CREATED)
+def create_department(department:DepartmentIn,db:Session=Depends(get_db)):
+    new_department=Department(**department.model_dump())
+    db.add(new_department)
+    db.commit()
+    db.refresh(new_department)
+    return new_department
+@app.post("/employee/{department_id}",response_model=EmployeeOut,status_code=status.HTTP_201_CREATED)
+def add_employee(department_id:int,employee:EmployeeIn,db:Session=Depends(get_db)):
+    department=db.get(Department,department_id)
+    if not department:
+        raise HTTPException(status_code=404,detail="id not found")
+    new_employee=Employees(**employee.model_dump(),department_id=department_id)
+    db.add(new_employee)
+    db.commit()
+    db.refresh(new_employee)
+    return new_employee
+@app.get("/department/{department_id}",response_model=EmployeeWithDepartmentOut)
+def get_department(department_id:int,db:Session=Depends(get_db)):
+    depart=db.get(Department,department_id)
+    if not depart:
+        raise HTTPException(status_code=404,detail="id not found")
+    return depart
