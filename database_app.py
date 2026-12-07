@@ -1,7 +1,7 @@
 from fastapi import Depends,FastAPI,status,HTTPException
 from pydantic import BaseModel,Field
-from sqlalchemy import String,create_engine,select
-from sqlalchemy.orm import DeclarativeBase,Mapped,Session,mapped_column,sessionmaker
+from sqlalchemy import String,create_engine,select,ForeignKey
+from sqlalchemy.orm import DeclarativeBase,Mapped,Session,mapped_column,sessionmaker,relationship
 app=FastAPI()
 
 engine=create_engine("sqlite:///./app.db",connect_args={"check_same_thread":False})
@@ -23,7 +23,6 @@ class Expense(Base):
     title:Mapped[str]=mapped_column(String(100))
     category:Mapped[str]=mapped_column(String(50))
     amount:Mapped[float]
-Base.metadata.create_all(bind=engine)
 class ExpenseIn(BaseModel):
     title:str=Field(min_length=2,max_length=100)
     category:str=Field(min_length=2,max_length=50)
@@ -55,7 +54,6 @@ class Book(Base):
     title:Mapped[str]=mapped_column(String(100))
     author:Mapped[str]=mapped_column(String(50))
     pages:Mapped[int]
-Base.metadata.create_all(bind=engine)
 class BookIn(BaseModel):
     title:str=Field(min_length=2)
     author:str=Field(min_length=2)
@@ -86,7 +84,6 @@ class Task(Base):
     task_name:Mapped[str]=mapped_column(String(100))
     subject:Mapped[str]=mapped_column(String(100))
     is_done:Mapped[bool]
-Base.metadata.create_all(bind=engine)
 class TaskIn(BaseModel):
     task_name:str=Field(min_length=2)
     subject:str=Field(min_length=2)
@@ -116,3 +113,257 @@ def delete_task(task_id:int,db:Session=Depends(get_db)):
     db.delete(task)
     db.commit()
     return
+
+
+#problem 4 persistent task updater & single row lookup
+@app.put("/tasks/{task_id}",response_model=TaskOut)
+def change_task(task_id:int,updated:TaskIn,db:Session=Depends(get_db)):
+    task=db.get(Task,task_id)
+    if not task:
+        raise HTTPException(status_code=404,detail="no task found")
+    task.task_name=updated.task_name
+    task.subject=updated.subject
+    task.is_done=updated.is_done
+    db.commit()
+    db.refresh(task)
+    return task
+@app.get("/task/{task_id}",response_model=TaskOut)
+def show_task(task_id:int,db:Session=Depends(get_db)):
+    task=db.get(Task,task_id)
+    if not task:
+        raise HTTPException(status_code=404,detail="no task found")
+    return task
+
+
+#problem 5 users & linked Expenses 
+class User(Base):
+    __tablename__="users"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    name:Mapped[str]=mapped_column(String(100))
+    email:Mapped[str]=mapped_column(String(50),unique=True)
+    expenses: Mapped[list["UserExpense"]] = relationship(back_populates="owner")
+class UserExpense(Base):
+    __tablename__="user_expenses"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    title:Mapped[str]=mapped_column(String(100))
+    amount:Mapped[float]
+    owner_id:Mapped[int]=mapped_column(ForeignKey("users.id"))
+    owner:Mapped["User"]=relationship(back_populates="expenses")
+Base.metadata.create_all(bind=engine)
+class UserIn(BaseModel):
+    name:str=Field(min_length=2)
+    email:str=Field(min_length=2)
+class UserExpenseIn(BaseModel):
+    title:str=Field(min_length=2)
+    amount:float=Field(gt=0)
+class UserExpenseOut(BaseModel):
+    id:int
+    title:str
+    amount:float
+    owner_id:int
+    model_config={"from_attributes":True}
+class UserwithExpenseOut(BaseModel):
+    id:int
+    name:str
+    email:str
+    expenses:list[UserExpenseOut]=[]
+    model_config={"from_attributes":True}
+@app.post("/users",response_model=UserwithExpenseOut,status_code=status.HTTP_201_CREATED)
+def create_user(user:UserIn,db:Session=Depends(get_db)):
+    new_user=User(**user.model_dump())
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    return new_user
+@app.post("/users/{user_id}/expenses",response_model=UserExpenseOut,status_code=status.HTTP_201_CREATED)
+def add_user_expenses(user_id:int,expense:UserExpenseIn,db:Session=Depends(get_db)):
+    user=db.get(User,user_id)
+    if not user:
+        raise HTTPException(status_code=404,detail="user id not found")
+    new_expense=UserExpense(**expense.model_dump(),owner_id=user_id)
+    db.add(new_expense)
+    db.commit()
+    db.refresh(new_expense)
+    return new_expense
+@app.get("/users/{user_id}",response_model=UserwithExpenseOut)
+def get_user(user_id:int,db:Session=Depends(get_db)):
+    user=db.get(User,user_id)
+    if not user:
+        raise HTTPException(status_code=404,detail="user id not found")
+    return user
+
+
+#problem 6 persistant workout log
+class Workout(Base):
+    __tablename__="workout"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    exercise_name:Mapped[str]=mapped_column(String(100))
+    sets:Mapped[int]=mapped_column()
+    reps:Mapped[int]=mapped_column()
+    is_completed:Mapped[bool]
+Base.metadata.create_all(bind=engine)
+class WorkoutIn(BaseModel):
+    exercise_name:str=Field(min_length=2)
+    sets:int=Field(gt=0)
+    reps:int=Field(gt=0)
+    is_completed:bool=Field(default=False)
+class WorkoutOut(BaseModel):
+    id:int
+    exercise_name:str=Field(min_length=2)
+    sets:int=Field(gt=0)
+    reps:int=Field(gt=0)
+    is_completed:bool=Field(default=False)
+    model_config={"from_attributes":True}
+@app.post("/workouts",response_model=WorkoutOut,status_code=status.HTTP_201_CREATED)
+def add_workout(work:WorkoutIn,db:Session=Depends(get_db)):
+    new_workout=Workout(**work.model_dump())
+    db.add(new_workout)
+    db.commit()
+    db.refresh(new_workout)
+    return new_workout
+@app.get("/workouts",response_model=list[WorkoutOut])
+def get_workout(db:Session=Depends(get_db)):
+    works=db.scalars(select(Workout)).all()
+    return works
+@app.get("/workouts/{workout_id}",response_model=WorkoutOut)
+def get_workout_id(workout_id:int,db:Session=Depends(get_db)):
+    work=db.get(Workout,workout_id)
+    if not work:
+        raise HTTPException(status_code=404,detail="id not found")
+    return work
+@app.delete("/workouts/{workout_id}",status_code=status.HTTP_204_NO_CONTENT)
+def del_workout(workout_id:int,db:Session=Depends(get_db)):
+    work=db.get(Workout,workout_id)
+    if not work:
+        raise HTTPException(status_code=404,detail="id not found")
+    db.delete(work)
+    db.commit()
+    return
+@app.put("/workouts/{workout_id}",response_model=WorkoutOut)
+def update_workout(workout_id:int,updated:WorkoutIn,db:Session=Depends(get_db)):
+    work=db.get(Workout,workout_id)
+    if not work:
+        raise HTTPException(status_code=404,detail="id not found")
+    work.exercise_name=updated.exercise_name
+    work.sets=updated.sets
+    work.reps=updated.reps
+    work.is_completed=updated.is_completed
+    db.commit()
+    db.refresh(work)
+    return work
+
+
+#problem 7 persistent movie catalog with private internal fields
+class Movie(Base):
+    __tablename__="movies"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    title:Mapped[str]=mapped_column(String(100))
+    director:Mapped[str]=mapped_column(String(50))
+    rating:Mapped[float]=mapped_column()
+    admin_note:Mapped[str]=mapped_column(String(200))
+Base.metadata.create_all(bind=engine)
+class MovieIn(BaseModel):
+    title:str=Field(min_length=2)
+    director:str=Field(min_length=2)
+    rating:float=Field(gt=0)
+    admin_note:str=Field(min_length=2,default=None)
+class MovieOut(BaseModel):
+    id:int
+    title:str
+    director:str
+    rating:float
+    model_config={"from_attributes":True}
+@app.post("/movies",response_model=MovieOut,status_code=status.HTTP_201_CREATED)
+def add_movies(movie:MovieIn,db:Session=Depends(get_db)):
+    new_movie=Movie(**movie.model_dump())
+    db.add(new_movie)
+    db.commit()
+    db.refresh(new_movie)
+    return new_movie
+@app.get("/movies",response_model=list[MovieOut])
+def get_movies(db:Session=Depends(get_db)):
+    movie=db.scalars(select(Movie)).all()
+    return movie
+@app.get("/movies/{movie_id}",response_model=MovieOut)
+def get_movie_id(movie_id:int,db:Session=Depends(get_db)):
+    movie=db.get(Movie,movie_id)
+    if not movie:
+        raise HTTPException(status_code=404,detail="id not found")
+    return movie
+@app.put("/movies/{movie_id}",response_model=MovieOut)
+def update_movie(movie_id:int,updated:MovieIn,db:Session=Depends(get_db)):
+    movie=db.get(Movie,movie_id)
+    if not movie:
+        raise HTTPException(status_code=404,detail="id not found")
+    movie.title=updated.title
+    movie.director=updated.director
+    movie.rating=updated.rating
+    movie.admin_note=updated.admin_note
+    db.commit()
+    db.refresh(movie)
+    return movie
+@app.delete("/movies/{movie_id}",status_code=status.HTTP_204_NO_CONTENT)
+def delete_movie(movie_id:int,db:Session=Depends(get_db)):
+    movie=db.get(Movie,movie_id)
+    if not movie:
+        raise HTTPException(status_code=404,detail="id not found")
+    db.delete(movie)
+    db.commit()
+    return
+
+#problem 8 Author & Books Catalog 
+class Author(Base):
+    __tablename__="Author"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    name:Mapped[str]=mapped_column(String(50))
+    country:Mapped[str]=mapped_column(String(50))
+    books:Mapped[list["AuthorBook"]]=relationship(back_populates="author")
+class AuthorBook(Base):
+    __tablename__="author_book"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    title:Mapped[str]=mapped_column(String(50))
+    pages:Mapped[int]=mapped_column()
+    author_id:Mapped[int]=mapped_column(ForeignKey("Author.id"))
+    author:Mapped["Author"]=relationship(back_populates="books")
+Base.metadata.create_all(bind=engine)
+class AuthorIn(BaseModel):
+    name:str=Field(min_length=2)
+    country:str=Field(min_length=2)
+class AuthorBookIn(BaseModel):
+    title:str=Field(min_length=2)
+    pages:int=Field(ge=0)
+class AuthorBookOut(BaseModel):
+    id:int
+    title:str
+    pages:int
+    author_id:int 
+    model_config={"from_attributes":True}
+class AuthorWithBookOut(BaseModel):
+    id:int
+    name:str
+    country:str
+    books:list[AuthorBookOut]=[]
+    model_config={"from_attributes":True}
+@app.post("/authors",response_model=AuthorWithBookOut,status_code=status.HTTP_201_CREATED)
+def add_author(author:AuthorIn,db:Session=Depends(get_db)):
+    new_author=Author(**author.model_dump())
+    db.add(new_author)
+    db.commit()
+    db.refresh(new_author)
+    return new_author
+@app.post("/author/{author_id}",response_model=AuthorBookOut,status_code=status.HTTP_201_CREATED)
+def add_book(author_id:int,Book:AuthorBookIn,db:Session=Depends(get_db)):
+    author=db.get(Author,author_id)
+    if not author:
+        raise HTTPException(status_code=404,detail="id not found")
+    new_book=AuthorBook(**Book.model_dump(),author_id=author_id)
+    db.add(new_book)
+    db.commit()
+    db.refresh(new_book)
+    return new_book
+@app.get("/author/{author_id}",response_model=AuthorWithBookOut)
+def get_book(author_id:int,db:Session=Depends(get_db)):
+    author=db.get(Author,author_id)
+    if not author:
+        raise HTTPException(status_code=404,detail="id not found")
+    return author
