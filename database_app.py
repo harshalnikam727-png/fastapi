@@ -429,3 +429,161 @@ def get_department(department_id:int,db:Session=Depends(get_db)):
     if not depart:
         raise HTTPException(status_code=404,detail="id not found")
     return depart
+
+
+#problem 10 course & lessons platform
+class Course(Base):
+    __tablename__="course"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    title:Mapped[str]=mapped_column(String(100))
+    instructor:Mapped[str]=mapped_column(String(100))
+    lessons:Mapped[list["Lesson"]]=relationship(back_populates="course")
+class Lesson(Base):
+    __tablename__="lesson"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    title:Mapped[str]=mapped_column(String(100))
+    duration_min:Mapped[float]=mapped_column()
+    course_id:Mapped[int]=mapped_column(ForeignKey("course.id"))
+    course:Mapped["Course"]=relationship(back_populates="lessons")
+Base.metadata.create_all(bind=engine)
+class CourseIn(BaseModel):
+    title:str=Field(min_length=2)
+    instructor:str=Field(min_length=2)
+class LessonIn(BaseModel):
+    title:str=Field(min_length=2)
+    duration_min:float=Field(ge=0)
+class CourseOut(BaseModel):
+    id:int
+    title:str
+    instructor:str
+    model_config={"from_attributes":True}
+class LessonOut(BaseModel):
+    id:int
+    title:str
+    duration_min:float
+    course_id:int
+    model_config={"from_attributes":True}
+class LessonWithCourseOut(BaseModel):
+    id:int
+    title:str
+    instructor:str
+    lessons:list[LessonOut]=[]
+    model_config={"from_attributes":True}
+@app.post("/courses",response_model=CourseOut,status_code=status.HTTP_201_CREATED)
+def create_courses(course:CourseIn,db:Session=Depends(get_db)):
+    new_course=Course(**course.model_dump())
+    db.add(new_course)
+    db.commit()
+    db.refresh(new_course)
+    return new_course
+@app.post("/lesson/{course_id}",response_model=LessonOut,status_code=status.HTTP_201_CREATED)
+def add_lesson(course_id:int,lesson:LessonIn,db:Session=Depends(get_db)):
+    course=db.get(Course,course_id)
+    if not course:
+        raise HTTPException(status_code=404,detail="id not found")
+    new_lesson=Lesson(**lesson.model_dump(),course_id=course_id)
+    db.add(new_lesson)
+    db.commit()
+    db.refresh(new_lesson)
+    return new_lesson
+@app.get("/courses/{course_id}",response_model=LessonWithCourseOut)
+def get_course(course_id:int,db:Session=Depends(get_db)):
+    lesson=db.get(Course,course_id)
+    if not lesson:
+        raise HTTPException(status_code=404,detail="id not found")
+    return lesson
+@app.get("/courses/{course_id}/stats")
+def stats_course(course_id:int,db:Session=Depends(get_db)):
+    course=db.get(Course,course_id)
+    if not course:
+        raise HTTPException(status_code=404,detail="id not found")
+    lesson_count=len(course.lessons)
+    total_minutes=sum(l.duration_min for l in course.lessons)
+    longest_lesson_minutes=max((l.duration_min for l in course.lessons) ,default=0)
+    return {
+        "course title":course.title,
+        "lesson_count":lesson_count,
+        "total minutes":total_minutes,
+        "longest lesson minutes":longest_lesson_minutes
+    }
+
+
+#problem 11 (final boss) playlists & songs streaming API
+class Playlist(Base):
+    __tablename__="playlist"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    name:Mapped[str]=mapped_column(String(100))
+    creator:Mapped[str]=mapped_column(String(100))
+    songs:Mapped[list["Songs"]]=relationship(back_populates="playlist")
+class Songs(Base):
+    __tablename__="songs"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    title:Mapped[str]=mapped_column(String(100))
+    artist:Mapped[str]=mapped_column(String(100))
+    duration_sec:Mapped[int]=mapped_column()
+    playlist_id:Mapped[int]=mapped_column(ForeignKey("playlist.id"))
+    playlist:Mapped[list["Playlist"]]=relationship(back_populates="songs")
+Base.metadata.create_all(bind=engine)
+class PlaylistIn(BaseModel):
+    name:str=Field(min_length=2)
+    creator:str=Field(min_length=2)
+class SongsIn(BaseModel):
+    title:str=Field(min_length=2)
+    artist:str=Field(min_length=2)
+    duration_sec:int=Field(ge=0)
+class PlaylistOut(BaseModel):
+    id:int
+    name:str
+    creator:str
+    model_config={"from_attributes":True}
+class SongsOut(BaseModel):
+    id:int
+    title:str
+    artist:str
+    duration_sec:int
+    playlist_id:int
+    model_config={"from_attributes":True}
+class PlaylistWithSongsOut(BaseModel):
+    id:int
+    name:str
+    creator:str
+    songs:list["SongsOut"]=[]
+    model_config={"from_attributes":True}
+@app.post("/playlist",response_model=PlaylistOut,status_code=status.HTTP_201_CREATED)
+def create_playlist(play:PlaylistIn,db:Session=Depends(get_db)):
+    new_playlist=Playlist(**play.model_dump())
+    db.add(new_playlist)
+    db.commit()
+    db.refresh(new_playlist)
+    return new_playlist
+@app.post("/songs/{playlist_id}",response_model=SongsOut,status_code=status.HTTP_201_CREATED)
+def add_songs(playlist_id:int,song:SongsIn,db:Session=Depends(get_db)):
+    play=db.get(Playlist,playlist_id)
+    if not play:
+        raise HTTPException(status_code=404,detail="id not found")
+    new_song=Songs(**song.model_dump(),playlist_id=playlist_id)
+    db.add(new_song)
+    db.commit()
+    db.refresh(new_song)
+    return new_song
+@app.get("/playlist",response_model=list[PlaylistWithSongsOut])
+def get_all_playlist(db:Session=Depends(get_db)):
+    playlist=db.scalars(select(Playlist)).all()
+    return playlist
+@app.get("/playlist/{playlist_id}",response_model=PlaylistWithSongsOut)
+def get_playlist(playlist_id:int,db:Session=Depends(get_db)):
+    playlist=db.get(Playlist,playlist_id)
+    if not playlist:
+        raise HTTPException(status_code=404,detail="id not found")
+    return playlist
+@app.put("/songs/{song_id}",response_model=SongsOut)
+def update_song(song_id:int,updated:SongsIn,db:Session=Depends(get_db)):
+    song=db.get(Songs,song_id)
+    if not song:
+        raise HTTPException(status_code=404,detail="id not found")
+    song.title=updated.title
+    song.artist=updated.artist
+    song.duration_sec=updated.duration_sec
+    db.commit()
+    db.refresh(song)
+    return song
