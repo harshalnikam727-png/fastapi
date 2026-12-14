@@ -1,6 +1,6 @@
-from fastapi import Depends,FastAPI,status,HTTPException
+from fastapi import Depends,FastAPI,status,HTTPException,Query
 from pydantic import BaseModel,Field
-from sqlalchemy import String,create_engine,select,ForeignKey
+from sqlalchemy import String,create_engine,select,ForeignKey,func,Select
 from sqlalchemy.orm import DeclarativeBase,Mapped,Session,mapped_column,sessionmaker,relationship
 app=FastAPI()
 
@@ -587,3 +587,194 @@ def update_song(song_id:int,updated:SongsIn,db:Session=Depends(get_db)):
     db.commit()
     db.refresh(song)
     return song
+@app.delete("/songs/{song_id}",status_code=status.HTTP_204_NO_CONTENT)
+def del_songs(song_id:int,db:Session=Depends(get_db)):
+    song=db.get(Songs,song_id)
+    if not song:
+        raise HTTPException(status_code=404,detail="id not found")
+    db.delete(song)
+    db.commit()
+    return
+@app.get("/playlist/{playlist_id}/stats")
+def stats_playlist(playlist_id:int,db:Session=Depends(get_db)):
+    play=db.get(Playlist,playlist_id)
+    if not play:
+        raise HTTPException(status_code=404,detail="id not found")
+    playlist_name=play.name
+    song_count=len(play.songs)
+    total_duration_seconds=sum(p.duration_sec for p in play.songs)
+    average_duration_seconds=total_duration_seconds/song_count
+    return {
+        "playlist name":playlist_name,
+        "total songs":song_count,
+        "total duration":total_duration_seconds,
+        "average duration":average_duration_seconds
+    }
+
+
+#problem 12 searchable & sortable employees directory
+#continued from table Employees and EmployeeOut
+@app.get("/employees/search",response_model=list[EmployeeOut])
+def get_employees(q:str|None=None,role:str|None=None,min_salary:float|None=None,
+department_id:int|None=None,sort_by_salary_desc:bool=False,
+skip:int=Query(default=0,ge=0),limit:int=Query(default=10,ge=1,le=50),db:Session=Depends(get_db)):
+    stmt=select(Employees)
+    if q:
+        stmt=stmt.where(Employees.name.ilike(f"%{q}%"))
+    if role:
+        stmt=stmt.where(Employees.role==role)
+    if min_salary is not None:
+        stmt=stmt.where(Employees.salary>=min_salary)
+    if department_id is not None:
+        stmt=stmt.where(Employees.department_id==department_id)
+    if sort_by_salary_desc:
+        stmt=stmt.order_by(Employees.salary.desc())
+    stmt=stmt.offset(skip).limit(limit)
+    return db.scalars(stmt).all()
+@app.get("/employees/top",response_model=list[EmployeeOut])
+def get_employees_top(limit:int=Query(default=3,ge=1,le=20),db:Session=Depends(get_db)):
+    stmt=select(Employees).order_by(Employees.salary.desc()).limit(limit)
+    return db.scalars(stmt).all()
+
+
+#problem 13 job board search & filter API
+class Jobs(Base):
+    __tablename__="jobs"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    title:Mapped[str]=mapped_column(String(100))
+    company:Mapped[str]=mapped_column(String(100))
+    location:Mapped[str]=mapped_column(String(100))
+    salary_lpa:Mapped[float]=mapped_column()
+    is_remote:Mapped[bool]=mapped_column(default=False)
+Base.metadata.create_all(bind=engine)
+class JobsIn(BaseModel):
+    title:str
+    company:str
+    location:str
+    salary_lpa:float
+    is_remote:bool
+class JobsOut(BaseModel):
+    id:int
+    title:str
+    company:str
+    location:str
+    salary_lpa:float
+    is_remote:bool
+    model_config={"from_attributes":True}
+@app.post("/jobs",response_model=JobsOut,status_code=status.HTTP_201_CREATED)
+def add_jobs(job:JobsIn,db:Session=Depends(get_db)):
+    new_job=Jobs(**job.model_dump())
+    db.add(new_job)
+    db.commit()
+    db.refresh(new_job)
+    return new_job
+@app.get("/jobs/search",response_model=list[JobsOut])
+def get_jobs_filter(title:str|None=None,location:str|None=None,is_remote:bool|None=None,
+    min_salary:float|None=None,sort_by_salary_desc:bool=Query(default=False),
+    skip:int=Query(default=0,ge=0,le=50),limit:int=Query(default=10,ge=1,le=50),db:Session=Depends(get_db)):
+    stmt=select(Jobs)
+    if title:
+        stmt=stmt.where(Jobs.title.ilike(f"%{title}%"))
+    if location:
+        stmt=stmt.where(Jobs.location.ilike(f"%{location}%"))
+    if is_remote is not None:
+        stmt=stmt.where(Jobs.is_remote==True)
+    if min_salary is not None:
+        stmt=stmt.where(Jobs.salary_lpa>=min_salary)
+    if sort_by_salary_desc:
+        stmt=stmt.order_by(Jobs.salary_lpa.desc())
+    stmt=stmt.offset(skip).limit(limit)
+    return db.scalars(stmt).all()
+
+
+#problem 14 online store sales & category analytics
+class Category(Base):
+    __tablename__="category"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    name:Mapped[str]=mapped_column(unique=True)
+    products:Mapped[list["Product"]]=relationship(back_populates="category")
+class Product(Base):
+    __tablename__="product"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    name:Mapped[str]=mapped_column(String(100))
+    price:Mapped[float]=mapped_column()
+    units_sold:Mapped[int]=mapped_column()
+    category_id:Mapped[int]=mapped_column(ForeignKey("category.id"))
+    category:Mapped[list["Category"]]=relationship(back_populates="products")
+Base.metadata.create_all(bind=engine)
+class CategoryIn(BaseModel):
+    name:str=Field(min_length=2)
+class ProductIn(BaseModel):
+    name:str=Field(min_length=2)
+    price:float=Field(ge=0)
+    units_sold:int=Field(ge=0)
+class CategoryOut(BaseModel):
+    id:int
+    name:str
+    model_config={"from_attributes":True}
+class ProductOut(BaseModel):
+    id:int
+    name:str
+    price:float
+    units_sold:int
+    category_id:int
+    model_config={"from_attributes":True}
+class CategoryWithProductOut(BaseModel):
+    id:int
+    name:str
+    products:list[ProductOut]=[]
+    model_config={"from_attributes":True}
+@app.post("/store/categories",response_model=CategoryOut,status_code=status.HTTP_201_CREATED)
+def add_category(cat:CategoryIn,db:Session=Depends(get_db)):
+    new_category=Category(**cat.model_dump())
+    db.add(new_category)
+    db.commit()
+    db.refresh(new_category)
+    return new_category
+@app.post("/store/category/{category_id}",response_model=ProductOut,status_code=status.HTTP_201_CREATED)
+def add_product(category_id:int,prod:ProductIn,db:Session=Depends(get_db)):
+    cat=db.get(Category,category_id)
+    if not cat:
+        raise HTTPException (status_code=404,detail="id not found")
+    new_product=Product(**prod.model_dump(),category_id=category_id)
+    db.add(new_product)
+    db.commit()
+    db.refresh(new_product)
+    return new_product
+@app.get("/store/products/search",response_model=list[ProductOut])
+def get_product_filter(name:str|None=None,min_price:int|None=None,category_id:int|None=None,
+    sort_by_units_desc:bool=Query(default=False),skip:int=Query(default=0,ge=0),limit:int=Query(default=10,ge=1),db:Session=Depends(get_db)):
+    stmt=select(Product)
+    if name:
+        stmt=stmt.where(Product.name.ilike(f"%{name}%"))
+    if min_price is not None:
+        stmt=stmt.where(Product.price>=min_price)
+    if category_id:
+        stmt=stmt.where(Product.category_id==category_id)
+    if sort_by_units_desc:
+        stmt=stmt.order_by(Product.units_sold.desc())
+    stmt=stmt.offset(skip).limit(limit)
+    return db.scalars(stmt).all()
+@app.get("/store/summary/by-category")
+def get_category_summary(db:Session=Depends(get_db)):
+    stmt=(
+        select(
+            Category.name.label("category_name"),
+            func.count(Product.id).label("total_products"),
+            func.sum(Product.units_sold).label("total_units_sold"),
+            func.sum(Product.price*Product.units_sold).label("total_revenue")
+        )
+        .join(Product)
+        .group_by(Category.name)
+        .order_by(func.sum(Product.price*Product.units_sold).desc())
+    )
+    rows=db.execute(stmt).all()
+    return [
+        {
+            "category name":r.category_name,
+            "product count":r.total_products,
+            "total units sold":r.total_units_sold,
+            "total revenue":r.total_revenue
+        }
+        for r in rows
+    ]
