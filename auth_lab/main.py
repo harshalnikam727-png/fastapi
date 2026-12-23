@@ -1,7 +1,7 @@
 from fastapi import FastAPI,Depends,HTTPException,status
 from pwdlib import PasswordHash
 from pydantic import BaseModel,Field
-from sqlalchemy import String,create_engine,select
+from sqlalchemy import String,create_engine,select,ForeignKey
 from sqlalchemy.orm import DeclarativeBase,Mapped,Session,mapped_column,sessionmaker
 from datetime import datetime,timedelta,timezone
 import jwt
@@ -370,3 +370,101 @@ def locker_token(form_data:OAuth2PasswordRequestForm=Depends(),db:Session=Depend
 @app.get("/locker/me",response_model=LockerOut)
 def get_me(current_user:LockerUser=Depends(get_current_locker_user)):
     return current_user
+
+
+#problem 8 personal bookmark vault
+class VaultUser(Base):
+    __tablename__="vault_user"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    username:Mapped[str]=mapped_column(String(50),unique=True)
+    hashed_password:Mapped[str]=mapped_column(String(50))
+class VaultBookmark(Base):
+    __tablename__="vault_bookmark"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    title:Mapped[str]=mapped_column(String(50))
+    url:Mapped[str]=mapped_column(String(50))
+    owner_id:Mapped[int]=mapped_column(ForeignKey(VaultUser.id))
+Base.metadata.create_all(bind=engine)
+vault_auth=OAuth2PasswordBearer(tokenUrl="/vault/token")
+def get_current_vault_user(
+        token:str=Depends(vault_auth),
+        db:Session=Depends(get_db)
+) ->VaultUser:
+    try:
+        payload=jwt.decode(token,SECRET_KEY,algorithms=[ALGORITHM])
+        username:str|None=payload.get("sub")
+        if not username:
+            raise HTTPException(status_code=401,detail="invalid token")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401,detail="invalid or expired token")
+    user=db.scalar(select(VaultUser).where(VaultUser.username==username))
+    if not user:
+        raise HTTPException(status_code=401,detail="invalid token")
+    return user
+class VaultIn(BaseModel):
+    username:str=Field(min_length=2)
+    password:str=Field(min_length=4)
+class VaultBookIn(BaseModel):
+    title:str=Field(min_length=2)
+    url:str=Field(min_length=2)
+class VaultOut(BaseModel):
+    id:int
+    username:str
+    url:str
+    model_config={"from_attributes":True}
+class VaultBookOut(BaseModel):
+    id:int
+    title:str
+    owner_id:int
+    model_config={"from_attributes":True}
+@app.post("/vault/register",response_model=VaultOut,status_code=status.HTTP_201_CREATED)
+def register_vault(vault:VaultIn,db:Session=Depends(get_db)):
+    existed_vault=db.scalar(select(VaultUser).where(VaultUser.username==vault.username))
+    if existed_vault:
+        raise HTTPException(status_code=409,detail="user already existed")
+    scrambled=password_hash.hash(vault.password)
+    new_vault=VaultUser(
+        username=vault.username,
+        hashed_password=scrambled
+    )
+    db.add(new_vault)
+    db.commit()
+    db.refresh(new_vault)
+    return new_vault
+@app.post("/vault/token")
+def get_token(form_data:OAuth2PasswordRequestForm=Depends(),db:Session=Depends(get_db)):
+    user=db.scalar(select(VaultUser).where(VaultUser.username==form_data.username))
+    if not user or not password_hash.verify(form_data.password,user.hashed_password):
+        raise HTTPException(status_code=401,detail="wrong username or password")
+    token=create_access_token(user.username)
+    return {"access_token":token,"token_type":"bearer"}
+@app.get("/vault/me",response_model=VaultOut)
+def get_me(current_user:VaultUser=Depends(get_current_vault_user),db:Session=Depends(get_db)):
+    return current_user
+@app.post("/vault/bookmarks",response_model=VaultBookOut,status_code=status.HTTP_201_CREATED)
+def add_bookmark(bookmark:VaultBookIn,current_user:VaultUser=Depends(get_current_vault_user),db:Session=Depends(get_db)):
+    new_bookmark=VaultBookmark(
+        title=bookmark.title,
+        url=bookmark.url,
+        owner_id=current_user.id
+    )
+    db.add(new_bookmark)
+    db.commit()
+    db.refresh(new_bookmark)
+    return new_bookmark
+@app.get("/vault/bookmarks",response_model=list[VaultBookOut])
+def get_bookmark(current_user:VaultUser=Depends(get_current_vault_user),db:Session=Depends(get_db)):
+    book=db.scalar(select(VaultBookmark).where(VaultBookmark.owner_id==current_user.id))
+    if not book:
+        raise HTTPException(status_code=401,detail="invalid owner id")
+    return book
+@app.delete("/vault/bookmarks/{bookmark_id}",status_code=status.HTTP_204_NO_CONTENT)
+def delete_bookmark(bookmark_id:int,current_user:VaultUser=Depends(get_current_vault_user),db:Session=Depends(get_db)):
+    bookmark=db.get(VaultBookmark,bookmark_id)
+    if not bookmark:
+        raise HTTPException(status_code=404,detail="bookmark id doesnt exist")
+    if bookmark.owner_id != current_user.id:
+        raise HTTPException(status_code=403)
+    db.delete(bookmark)
+    db.commit()
+    return
