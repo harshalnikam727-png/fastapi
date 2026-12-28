@@ -454,7 +454,7 @@ def add_bookmark(bookmark:VaultBookIn,current_user:VaultUser=Depends(get_current
     return new_bookmark
 @app.get("/vault/bookmarks",response_model=list[VaultBookOut])
 def get_bookmark(current_user:VaultUser=Depends(get_current_vault_user),db:Session=Depends(get_db)):
-    book=db.scalar(select(VaultBookmark).where(VaultBookmark.owner_id==current_user.id))
+    book=db.scalars(select(VaultBookmark).all().where(VaultBookmark.owner_id==current_user.id))
     if not book:
         raise HTTPException(status_code=401,detail="invalid owner id")
     return book
@@ -466,5 +466,104 @@ def delete_bookmark(bookmark_id:int,current_user:VaultUser=Depends(get_current_v
     if bookmark.owner_id != current_user.id:
         raise HTTPException(status_code=403)
     db.delete(bookmark)
+    db.commit()
+    return
+
+
+#problem 9 private habit tracker
+class HabitUser(Base):
+    __tablename__="habit_user"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    username:Mapped[str]=mapped_column(String(50),unique=True)
+    hashed_password:Mapped[str]=mapped_column(String(50))
+class Habits(Base):
+    __tablename__="habits"
+    id:Mapped[int]=mapped_column(primary_key=True)
+    name:Mapped[str]=mapped_column(String(50))
+    frequency:Mapped[int]=mapped_column()
+    owner_id:Mapped[int]=mapped_column(ForeignKey(HabitUser.id))
+Base.metadata.create_all(bind=engine)
+habit_auth=OAuth2PasswordBearer(tokenUrl="/habit/token")
+def get_current_habit_user(
+        token:str=Depends(habit_auth),
+        db:Session=Depends(get_db)
+) -> HabitUser:
+    try:
+        payload=jwt.decode(token,SECRET_KEY,algorithms=[ALGORITHM])
+        username:str|None=payload.get("sub")
+        if not username:
+            raise HTTPException(status_code=401,detail="invalid token")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401,detail="invalid token or username")
+    user=db.scalar(select(HabitUser).where(HabitUser.username==username))
+    return user
+class HabitUserIn(BaseModel):
+    username:str=Field(min_length=2)
+    password:str=Field(min_length=4)
+class HabitIn(BaseModel):
+    name:str=Field(min_length=2)
+    frequency:int=Field(ge=1)
+class HabitOut(BaseModel):
+    id:int
+    name:str
+    frequency:int
+    owner_id:int
+    model_config={"from_attributes":True}
+class HabitUserOut(BaseModel):
+    id:int
+    username:str
+    model_config={"from_attributes":True}
+@app.post("/habits/register",response_model=HabitUserOut,status_code=status.HTTP_201_CREATED)
+def register_user(habit:HabitUserIn,db:Session=Depends(get_db)):
+    user=db.scalar(select(HabitUser).where(HabitUser.username==habit.username))
+    if user:
+        raise HTTPException(status_code=401,detail="user already exists")
+    scrambled=password_hash.hash(habit.password)
+    new_user=HabitUser(
+        username=habit.username,
+        hashed_password=scrambled
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    return new_user
+@app.post("/habit/token")
+def habit_token(form_data:OAuth2PasswordRequestForm=Depends(),db:Session=Depends(get_db)):
+    user=db.scalar(select(HabitUser).where(HabitUser.username==form_data.username))
+    if not user or not password_hash.verify(form_data.password,user.hashed_password):
+        raise HTTPException(status_code=401,detail="invalid username or password")
+    token=create_access_token(user.username)
+    return {"access_token":token,"token_type":"bearer"}
+@app.get("/habits/me",response_model=HabitUserOut)
+def get_me(current_user:HabitUser=Depends(get_current_habit_user),db:Session=Depends(get_db)):
+    return current_user
+@app.post("/habits",response_model=HabitOut,status_code=status.HTTP_201_CREATED)
+def create_habit(habit:HabitIn,current_user:HabitUser=Depends(get_current_habit_user),db:Session=Depends(get_db)):
+    user=db.scalar(select(Habits).where(Habits.name==habit.name))
+    if user:
+        raise HTTPException(status_code=409,detail="habit already exists")
+    new_habit=Habits(
+        name=habit.name,
+        frequency=habit.frequency,
+        owner_id=current_user.id
+    )
+    db.add(new_habit)
+    db.commit()
+    db.refresh(new_habit)
+    return new_habit
+@app.get("/habits",response_model=list[HabitOut])
+def get_habits(current_user:HabitUser=Depends(get_current_habit_user),db:Session=Depends(get_db)):
+    habit=db.scalars(select(Habits).where(Habits.owner_id==current_user.id)).all()
+    if not habit:
+        raise HTTPException(status_code=401,detail="invalid id")
+    return habit
+@app.delete("/habits/{habit_id}",status_code=status.HTTP_204_NO_CONTENT)
+def del_habit(habit_id:int,current_user:HabitUser=Depends(get_current_habit_user),db:Session=Depends(get_db)):
+    habit=db.get(Habits,habit_id)
+    if not habit:
+        raise HTTPException(status_code=401,detail="invalid id")
+    if habit.owner_id != current_user.id:
+        raise HTTPException(status_code=403)
+    db.delete(habit)
     db.commit()
     return
